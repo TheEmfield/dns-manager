@@ -21,8 +21,8 @@ type Server struct {
 	service Service
 }
 
-func New(svc Service) *Server {
-	return &Server{service: svc}
+func New(service Service) *Server {
+	return &Server{service: service}
 }
 
 func (s *Server) AddServer(ctx context.Context, req *dnsmgrpb.AddServerRequest) (*dnsmgrpb.AddServerResponse, error) {
