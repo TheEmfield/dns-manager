@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
 
 	"github.com/TheEmfield/dns-manager/api/dnsmgrpb"
 	"github.com/TheEmfield/dns-manager/internal/domain"
@@ -26,7 +27,7 @@ func New(service Service) *Server {
 }
 
 func (s *Server) AddServer(ctx context.Context, req *dnsmgrpb.AddServerRequest) (*dnsmgrpb.AddServerResponse, error) {
-	err := s.service.Add(ctx, req.Address)
+	err := s.service.Add(ctx, req.GetAddress())
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
@@ -35,7 +36,7 @@ func (s *Server) AddServer(ctx context.Context, req *dnsmgrpb.AddServerRequest) 
 }
 
 func (s *Server) DeleteServer(ctx context.Context, req *dnsmgrpb.DeleteServerRequest) (*dnsmgrpb.DeleteServerResponse, error) {
-	err := s.service.Delete(ctx, req.Address)
+	err := s.service.Delete(ctx, req.GetAddress())
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
@@ -61,6 +62,7 @@ func toGRPCError(err error) error {
 	case errors.Is(err, domain.ErrNotFound):
 		return status.Error(codes.NotFound, err.Error())
 	default:
+		log.Printf("internal error: %v", err)
 		return status.Error(codes.Internal, "internal error")
 	}
 }

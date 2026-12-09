@@ -16,7 +16,7 @@ import (
 )
 
 func main() {
-	sock := flag.String("socket", "/run/notes.sock", "unix socket path")
+	sock := flag.String("socket", "/run/dnsmgr.sock", "unix socket path")
 	flag.Parse()
 
 	_ = os.Remove(*sock)
@@ -24,7 +24,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	_ = os.Chmod(*sock, 0o660)
+	defer os.Remove(*sock)
+	if err := os.Chmod(*sock, 0o660); err != nil {
+		log.Fatal(err)
+	}
 
 	dnsServer := server.New(service.New())
 	srv := grpc.NewServer()
@@ -34,10 +37,13 @@ func main() {
 	defer stop()
 	go func() {
 		<-ctx.Done()
+		log.Println("graceful shutdown")
 		srv.GracefulStop()
 	}()
 
+	log.Printf("daemon started, listening on %s", *sock)
 	if err := srv.Serve(lis); err != nil {
 		log.Fatal(err)
 	}
+	log.Println("daemon stopped")
 }

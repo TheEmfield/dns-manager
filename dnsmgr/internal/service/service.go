@@ -2,7 +2,7 @@ package service
 
 import (
 	"context"
-	"net"
+	"net/netip"
 	"slices"
 	"sync"
 
@@ -15,26 +15,26 @@ type Service struct {
 }
 
 func New() *Service {
-	srvs := make([]string, 0)
 	return &Service{
-		mu:      sync.Mutex{},
-		servers: srvs,
+		servers: make([]string, 0),
 	}
 }
 
 func (s *Service) List(ctx context.Context) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.servers, nil
+	return slices.Clone(s.servers), nil
 }
 
 func (s *Service) Add(ctx context.Context, addr string) error {
-	ip := net.ParseIP(addr)
-	if ip == nil {
-		return domain.ErrInvalidAddress
+	dns, err := normalize(addr)
+	if err != nil {
+		return err
 	}
 
-	dns := ip.String()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if slices.Contains(s.servers, dns) {
 		return domain.ErrAlreadyExists
 	}
@@ -45,7 +45,15 @@ func (s *Service) Add(ctx context.Context, addr string) error {
 }
 
 func (s *Service) Delete(ctx context.Context, addr string) error {
-	idx := slices.Index(s.servers, addr)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	dns, err := normalize(addr)
+	if err != nil {
+		return err
+	}
+
+	idx := slices.Index(s.servers, dns)
 	if idx == -1 {
 		return domain.ErrNotFound
 	}
@@ -53,4 +61,17 @@ func (s *Service) Delete(ctx context.Context, addr string) error {
 	s.servers = slices.Delete(s.servers, idx, idx+1)
 
 	return nil
+}
+
+func normalize(addr string) (string, error) {
+	ip, err := netip.ParseAddr(addr)
+	if err != nil {
+		return "", domain.ErrInvalidAddress
+	}
+
+	if ip.IsUnspecified() || ip.IsMulticast() {
+		return "", domain.ErrInvalidAddress
+	}
+
+	return ip.String(), nil
 }
