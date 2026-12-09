@@ -29,12 +29,12 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `usage:
+	fmt.Fprint(os.Stderr, `usage:
 	dnsctl [--socket /run/dnsmgr.sock] <command> [args]
 
 	commands:
 	list          show dns-servers list
-	add <ip>      ass dns-server
+	add <ip>      as dns-server
 	delete <ip>   delete dns-server
 	`)
 }
@@ -62,7 +62,7 @@ func run() error {
 		return errUsage
 	}
 
-	conn, err := grpc.NewClient("unix://"+*sock,
+	conn, err := grpc.NewClient("unix:"+*sock,
 		grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return err
@@ -112,6 +112,7 @@ func runDelete(ctx context.Context, client dnsmgrpb.DnsManagerClient, addr strin
 		return err
 	}
 	fmt.Printf("dns-server %s deleted\n", addr)
+
 	return nil
 }
 
@@ -126,5 +127,9 @@ func formatGRPCError(err error) error {
 	if st.Code() == codes.Unavailable {
 		return fmt.Errorf("unavailable socket or unreachable daemon")
 	}
+	if st.Code() == codes.DeadlineExceeded {
+		return fmt.Errorf("daemon did not respond in time")
+	}
+
 	return fmt.Errorf("[%s] %s", st.Code(), st.Message())
 }
