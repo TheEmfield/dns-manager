@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package dnsmgr;
+
+option go_package = "github.com/TheEmfield/dns-manager/dnsmgr/api/dnsmgrpb";
+
+service DnsManager {
+    rpc AddServer(AddServerRequest) returns (AddServerResponse);
+    rpc DeleteServer(DeleteServerRequest) returns (DeleteServerResponse);
+    rpc ListServers(ListServersRequest) returns (ListServersResponse);
+}
+
+message AddServerRequest { string address = 1; }
+message AddServerResponse {}
+
+message DeleteServerRequest { string address = 1; }
+message DeleteServerResponse {}
+
+message ListServersRequest {}
+message ListServersResponse { repeated string servers = 1; }
