@@ -61,6 +61,11 @@ func toGRPCError(err error) error {
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, domain.ErrNotFound):
 		return status.Error(codes.NotFound, err.Error())
+	case errors.Is(err, domain.ErrLimitReached):
+		return status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, domain.ErrBackupFailed):
+		log.Printf("backup error: %v", err)
+		return status.Error(codes.Internal, "dns servers applied, but saving state/backup failed")
 	default:
 		log.Printf("internal error: %v", err)
 		return status.Error(codes.Internal, "internal error")
