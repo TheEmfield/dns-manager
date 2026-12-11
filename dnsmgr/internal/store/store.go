@@ -21,14 +21,13 @@ const (
 
 	mountPointFieldIndex = 4
 	mountInfoMinFields   = mountPointFieldIndex + 1
-	jsonIndent           = "  "
 )
 
 var mountInfoUnescape = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 
 type FileStore struct {
 	path       string
-	mountPoint string // "" = проверка монтирования не нужна
+	mountPoint string
 }
 
 func NewFile(path string) *FileStore { return &FileStore{path: path} }
@@ -74,7 +73,7 @@ func (s *FileStore) Save(st domain.State) error {
 	if st.Servers == nil {
 		st.Servers = []string{}
 	}
-	data, err := json.MarshalIndent(st, "", jsonIndent)
+	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
 	}

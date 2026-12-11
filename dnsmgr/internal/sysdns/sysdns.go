@@ -17,9 +17,6 @@ import (
 const (
 	defaultFilePerm = 0o644
 	keyNameserver   = "nameserver"
-
-	nameserverFields = 2
-	addrFieldIndex   = 1
 )
 
 type File struct {
@@ -42,28 +39,23 @@ func (f *File) Read() ([]string, error) {
 
 	servers := make([]string, 0)
 	scanner := bufio.NewScanner(file)
-
 	for scanner.Scan() {
 		raw, ok := parseNameserver(scanner.Text())
 		if !ok {
 			continue
 		}
-
 		addr, err := domain.NormalizeAddr(raw)
 		if err != nil {
 			log.Printf("sysdns: skipping invalid nameserver %q in %s: %v", raw, f.path, err)
 			continue
 		}
-
 		if !slices.Contains(servers, addr) {
 			servers = append(servers, addr)
 		}
 	}
-
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("scan resolv file: %w", err)
 	}
-
 	return servers, nil
 }
 
@@ -100,8 +92,8 @@ func (f *File) Write(servers []string) error {
 		inserted = true
 	}
 
-	if len(raw) > 0 {
-		for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+	if content := strings.TrimSuffix(string(raw), "\n"); content != "" {
+		for _, line := range strings.Split(content, "\n") {
 			if _, ok := parseNameserver(line); ok {
 				if !inserted {
 					insert()
@@ -123,8 +115,7 @@ func (f *File) Write(servers []string) error {
 }
 
 func (f *File) resolveTarget() string {
-	resolved, err := filepath.EvalSymlinks(f.path)
-	if err == nil {
+	if resolved, err := filepath.EvalSymlinks(f.path); err == nil {
 		return resolved
 	}
 	return f.path
@@ -132,8 +123,8 @@ func (f *File) resolveTarget() string {
 
 func parseNameserver(line string) (string, bool) {
 	fields := strings.Fields(line)
-	if len(fields) < nameserverFields || fields[0] != keyNameserver {
+	if len(fields) < 2 || fields[0] != keyNameserver {
 		return "", false
 	}
-	return fields[addrFieldIndex], true
+	return fields[1], true
 }

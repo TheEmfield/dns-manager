@@ -15,50 +15,52 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+const (
+	defaultSocket  = "/run/dnsmgr.sock"
+	requestTimeout = 3 * time.Second
+
+	cmdList   = "list"
+	cmdAdd    = "add"
+	cmdDelete = "delete"
+
+	exitFailure = 1
+	exitUsage   = 2
+
+	usageText = `usage:
+  dnsctl [--socket /run/dnsmgr.sock] <command> [args]
+
+commands:
+  list          show dns-servers list
+  add <ip>      add dns-server
+  delete <ip>   delete dns-server
+`
+)
+
+var argCount = map[string]int{cmdList: 0, cmdAdd: 1, cmdDelete: 1}
+
 var errUsage = errors.New("usage error")
 
 func main() {
 	if err := run(); err != nil {
 		if errors.Is(err, errUsage) {
-			usage()
-			os.Exit(2)
+			fmt.Fprint(os.Stderr, usageText)
+			os.Exit(exitUsage)
 		}
 		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+		os.Exit(exitFailure)
 	}
 }
 
-func usage() {
-	fmt.Fprint(os.Stderr, `usage:
-	dnsctl [--socket /run/dnsmgr.sock] <command> [args]
-
-	commands:
-	list          show dns-servers list
-	add <ip>      as dns-server
-	delete <ip>   delete dns-server
-	`)
-}
-
 func run() error {
-	sock := flag.String("socket", "/run/dnsmgr.sock", "unix socket path")
+	sock := flag.String("socket", defaultSocket, "unix socket path")
 	flag.Parse()
 
 	args := flag.Args()
 	if len(args) == 0 {
 		return errUsage
 	}
-
 	cmd := args[0]
-	switch cmd {
-	case "list":
-		if len(args) != 1 {
-			return errUsage
-		}
-	case "add", "delete":
-		if len(args) != 2 {
-			return errUsage
-		}
-	default:
+	if want, ok := argCount[cmd]; !ok || len(args)-1 != want {
 		return errUsage
 	}
 
@@ -71,19 +73,18 @@ func run() error {
 
 	client := dnsmgrpb.NewDnsManagerClient(conn)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
 
 	switch cmd {
-	case "list":
+	case cmdList:
 		err = runList(ctx, client)
-	case "add":
+	case cmdAdd:
 		err = runAdd(ctx, client, args[1])
-	case "delete":
+	case cmdDelete:
 		err = runDelete(ctx, client, args[1])
 	}
-
-	return formatGRPCError(err)
+	return formatGRPCError(err, *sock)
 }
 
 func runList(ctx context.Context, client dnsmgrpb.DnsManagerClient) error {
@@ -98,8 +99,7 @@ func runList(ctx context.Context, client dnsmgrpb.DnsManagerClient) error {
 }
 
 func runAdd(ctx context.Context, client dnsmgrpb.DnsManagerClient, addr string) error {
-	_, err := client.AddServer(ctx, &dnsmgrpb.AddServerRequest{Address: addr})
-	if err != nil {
+	if _, err := client.AddServer(ctx, &dnsmgrpb.AddServerRequest{Address: addr}); err != nil {
 		return err
 	}
 	fmt.Printf("dns-server %s added\n", addr)
@@ -107,16 +107,14 @@ func runAdd(ctx context.Context, client dnsmgrpb.DnsManagerClient, addr string) 
 }
 
 func runDelete(ctx context.Context, client dnsmgrpb.DnsManagerClient, addr string) error {
-	_, err := client.DeleteServer(ctx, &dnsmgrpb.DeleteServerRequest{Address: addr})
-	if err != nil {
+	if _, err := client.DeleteServer(ctx, &dnsmgrpb.DeleteServerRequest{Address: addr}); err != nil {
 		return err
 	}
 	fmt.Printf("dns-server %s deleted\n", addr)
-
 	return nil
 }
 
-func formatGRPCError(err error) error {
+func formatGRPCError(err error, sock string) error {
 	if err == nil {
 		return nil
 	}
@@ -124,12 +122,12 @@ func formatGRPCError(err error) error {
 	if !ok {
 		return err
 	}
-	if st.Code() == codes.Unavailable {
-		return fmt.Errorf("unavailable socket or unreachable daemon")
+	switch st.Code() {
+	case codes.Unavailable:
+		return fmt.Errorf("daemon unavailable (socket %s)", sock)
+	case codes.DeadlineExceeded:
+		return errors.New("daemon did not respond in time")
+	default:
+		return fmt.Errorf("[%s] %s", st.Code(), st.Message())
 	}
-	if st.Code() == codes.DeadlineExceeded {
-		return fmt.Errorf("daemon did not respond in time")
-	}
-
-	return fmt.Errorf("[%s] %s", st.Code(), st.Message())
 }
