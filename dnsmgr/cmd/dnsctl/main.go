@@ -36,9 +36,18 @@ commands:
 `
 )
 
-var argCount = map[string]int{cmdList: 0, cmdAdd: 1, cmdDelete: 1}
-
 var errUsage = errors.New("usage error")
+
+type command struct {
+	args int
+	run  func(ctx context.Context, c dnsmgrpb.DnsManagerClient, args []string) error
+}
+
+var commands = map[string]command{
+	"list":   {args: 0, run: runList},
+	"add":    {args: 1, run: runAdd},
+	"delete": {args: 1, run: runDelete},
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -59,8 +68,8 @@ func run() error {
 	if len(args) == 0 {
 		return errUsage
 	}
-	cmd := args[0]
-	if want, ok := argCount[cmd]; !ok || len(args)-1 != want {
+	cmd, ok := commands[args[0]]
+	if !ok || len(args)-1 != cmd.args {
 		return errUsage
 	}
 
@@ -71,24 +80,15 @@ func run() error {
 	}
 	defer conn.Close()
 
-	client := dnsmgrpb.NewDnsManagerClient(conn)
-
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
 
-	switch cmd {
-	case cmdList:
-		err = runList(ctx, client)
-	case cmdAdd:
-		err = runAdd(ctx, client, args[1])
-	case cmdDelete:
-		err = runDelete(ctx, client, args[1])
-	}
+	err = cmd.run(ctx, dnsmgrpb.NewDnsManagerClient(conn), args[1:])
 	return formatGRPCError(err, *sock)
 }
 
-func runList(ctx context.Context, client dnsmgrpb.DnsManagerClient) error {
-	resp, err := client.ListServers(ctx, &dnsmgrpb.ListServersRequest{})
+func runList(ctx context.Context, c dnsmgrpb.DnsManagerClient, _ []string) error {
+	resp, err := c.ListServers(ctx, &dnsmgrpb.ListServersRequest{})
 	if err != nil {
 		return err
 	}
@@ -98,16 +98,18 @@ func runList(ctx context.Context, client dnsmgrpb.DnsManagerClient) error {
 	return nil
 }
 
-func runAdd(ctx context.Context, client dnsmgrpb.DnsManagerClient, addr string) error {
-	if _, err := client.AddServer(ctx, &dnsmgrpb.AddServerRequest{Address: addr}); err != nil {
+func runAdd(ctx context.Context, c dnsmgrpb.DnsManagerClient, args []string) error {
+	addr := args[0]
+	if _, err := c.AddServer(ctx, &dnsmgrpb.AddServerRequest{Address: addr}); err != nil {
 		return err
 	}
 	fmt.Printf("dns-server %s added\n", addr)
 	return nil
 }
 
-func runDelete(ctx context.Context, client dnsmgrpb.DnsManagerClient, addr string) error {
-	if _, err := client.DeleteServer(ctx, &dnsmgrpb.DeleteServerRequest{Address: addr}); err != nil {
+func runDelete(ctx context.Context, c dnsmgrpb.DnsManagerClient, args []string) error {
+	addr := args[0]
+	if _, err := c.DeleteServer(ctx, &dnsmgrpb.DeleteServerRequest{Address: addr}); err != nil {
 		return err
 	}
 	fmt.Printf("dns-server %s deleted\n", addr)
