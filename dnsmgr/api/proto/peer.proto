@@ -1,0 +1,22 @@
+syntax = "proto3";
+ 
+package dnsmgr;
+ 
+option go_package = "github.com/TheEmfield/dns-manager/api/dnsmgrpb;dnsmgrpb";
+
+service ClusterPeer {
+  rpc GetState(GetStateRequest) returns (GetStateResponse);
+  rpc Replicate(ReplicateRequest) returns (ReplicateResponse);
+}
+ 
+message PeerState {
+  uint64 version = 1;
+  repeated string servers = 2;
+  string origin = 3;
+}
+ 
+message GetStateRequest {}
+message GetStateResponse { PeerState state = 1; }
+ 
+message ReplicateRequest { PeerState state = 1; }
+message ReplicateResponse {}

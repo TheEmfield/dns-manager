@@ -63,6 +63,11 @@ func toGRPCError(err error) error {
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, domain.ErrLimitReached):
 		return status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, domain.ErrConflict):
+		return status.Error(codes.Aborted, "cluster state changed concurrently, retry the command")
+	case errors.Is(err, domain.ErrPeerNotSynced):
+		log.Printf("cluster warning: %v", err)
+		return status.Error(codes.Internal, "dns servers applied on this node, but the peer node is unreachable; it will sync when it returns")
 	case errors.Is(err, domain.ErrBackupFailed):
 		log.Printf("backup error: %v", err)
 		return status.Error(codes.Internal, "dns servers applied, but saving state/backup failed")

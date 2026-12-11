@@ -17,11 +17,16 @@ var (
 	ErrLimitReached      = errors.New("dns servers limit reached")
 	ErrBackupFailed      = errors.New("saving state or backup failed")
 	ErrBackupUnavailable = errors.New("backup storage unavailable")
+
+	ErrConflict        = errors.New("cluster state changed concurrently")
+	ErrPeerUnavailable = errors.New("peer node unavailable")
+	ErrPeerNotSynced   = errors.New("applied locally, but peer node is not synced")
 )
 
 type State struct {
 	Version uint64   `json:"version"`
 	Servers []string `json:"servers"`
+	Origin  string   `json:"origin,omitempty"`
 }
 
 func NormalizeAddr(addr string) (string, error) {
