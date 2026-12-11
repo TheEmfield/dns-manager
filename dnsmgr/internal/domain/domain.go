@@ -1,6 +1,13 @@
 package domain
 
-import "errors"
+import (
+	"errors"
+	"net/netip"
+	"strings"
+	"unicode"
+)
+
+const MaxServers = 3
 
 var (
 	ErrInvalidAddress    = errors.New("invalid address")
@@ -15,4 +22,23 @@ var (
 type State struct {
 	Version uint64   `json:"version"`
 	Servers []string `json:"servers"`
+}
+
+func NormalizeAddr(addr string) (string, error) {
+	if strings.ContainsFunc(addr, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return "", ErrInvalidAddress
+	}
+
+	ip, err := netip.ParseAddr(addr)
+	if err != nil {
+		return "", ErrInvalidAddress
+	}
+	ip = ip.Unmap()
+
+	if ip.IsUnspecified() || ip.IsMulticast() {
+		return "", ErrInvalidAddress
+	}
+	return ip.String(), nil
 }
