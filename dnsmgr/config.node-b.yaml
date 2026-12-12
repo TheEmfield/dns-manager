@@ -1,0 +1,21 @@
+socket: /run/dnsmgr.sock
+resolv_path: /etc/resolv.conf
+state_path: /var/lib/dnsmgr/state.json
+shutdown_timeout: 5s
+
+backup:
+  mount: /mnt/backup
+  dir: dnsmgr
+  check_interval: 30s
+
+cluster:
+  enabled: true
+  node_id: node-b
+  peer_addr: 10.0.0.1:7701
+  listen: ":7701"
+  sync_interval: 5s
+  tls:
+    cert: /etc/dnsmgr/tls/node-b.crt
+    key: /etc/dnsmgr/tls/node-b.key
+    ca: /etc/dnsmgr/tls/ca.crt
+    server_name: node-a

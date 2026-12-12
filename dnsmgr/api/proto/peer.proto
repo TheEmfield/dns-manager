@@ -2,7 +2,7 @@ syntax = "proto3";
  
 package dnsmgr;
  
-option go_package = "github.com/TheEmfield/dns-manager/api/dnsmgrpb;dnsmgrpb";
+option go_package = "github.com/TheEmfield/dns-manager/dnsmgr/api/dnsmgrpb";
 
 service ClusterPeer {
   rpc GetState(GetStateRequest) returns (GetStateResponse);

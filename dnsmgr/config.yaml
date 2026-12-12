@@ -1,0 +1,12 @@
+socket: /run/dnsmgr.sock
+resolv_path: /etc/resolv.conf
+state_path: /var/lib/dnsmgr/state.json
+shutdown_timeout: 5s
+
+backup:
+  mount: /mnt/backup
+  dir: dnsmgr
+  check_interval: 30s
+
+cluster:
+  enabled: false

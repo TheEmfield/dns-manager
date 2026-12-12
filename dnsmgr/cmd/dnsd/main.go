@@ -16,6 +16,7 @@ import (
 
 	"github.com/TheEmfield/dns-manager/api/dnsmgrpb"
 	"github.com/TheEmfield/dns-manager/internal/atomicfile"
+	"github.com/TheEmfield/dns-manager/internal/config"
 	"github.com/TheEmfield/dns-manager/internal/peer"
 	"github.com/TheEmfield/dns-manager/internal/server"
 	"github.com/TheEmfield/dns-manager/internal/service"
@@ -29,59 +30,9 @@ import (
 const (
 	socketUmask = 0o117
 
-	shutdownTimeout = 5 * time.Second
-	dialTimeout     = time.Second
-
-	backupSubdir  = "dnsmgr"
+	dialTimeout   = time.Second
 	stateFileName = "state.json"
 )
-
-type config struct {
-	sock        string
-	resolvPath  string
-	statePath   string
-	backupMount string
-
-	nodeID       string
-	peerAddr     string
-	peerListen   string
-	peerTLS      peer.TLSFiles
-	peerName     string
-	peerInsecure bool
-	syncInterval time.Duration
-}
-
-func (c config) clustered() bool { return c.peerAddr != "" }
-
-func parseFlags() (config, error) {
-	var c config
-	flag.StringVar(&c.sock, "socket", "/run/dnsmgr.sock", "unix socket path")
-	flag.StringVar(&c.resolvPath, "resolv-path", "/etc/resolv.conf", "resolv.conf path")
-	flag.StringVar(&c.statePath, "state-path", "/var/lib/dnsmgr/state.json", "state file on system disk")
-	flag.StringVar(&c.backupMount, "backup-mount", "/mnt/backup", "backup disk mount point")
-
-	flag.StringVar(&c.nodeID, "node-id", "", "unique node id (cluster mode)")
-	flag.StringVar(&c.peerAddr, "peer-addr", "", "peer node address host:port (enables cluster mode)")
-	flag.StringVar(&c.peerListen, "peer-listen", ":7701", "address to accept peer requests on")
-	flag.StringVar(&c.peerTLS.Cert, "peer-cert", "", "this node certificate (PEM)")
-	flag.StringVar(&c.peerTLS.Key, "peer-key", "", "this node private key (PEM)")
-	flag.StringVar(&c.peerTLS.CA, "peer-ca", "", "CA that signed both node certificates (PEM)")
-	flag.StringVar(&c.peerName, "peer-server-name", "", "name expected in the peer certificate")
-	flag.BoolVar(&c.peerInsecure, "peer-insecure", false, "NO TLS between nodes: for local testing only")
-	flag.DurationVar(&c.syncInterval, "peer-sync-interval", 5*time.Second, "how often to compare state with the peer")
-	flag.Parse()
-
-	if !c.clustered() {
-		return c, nil
-	}
-	if c.nodeID == "" {
-		return c, errors.New("--node-id is required with --peer-addr")
-	}
-	if !c.peerInsecure && (c.peerTLS.Cert == "" || c.peerTLS.Key == "" || c.peerTLS.CA == "" || c.peerName == "") {
-		return c, errors.New("cluster mode needs --peer-cert, --peer-key, --peer-ca and --peer-server-name (or --peer-insecure for tests)")
-	}
-	return c, nil
-}
 
 func main() {
 	if err := run(); err != nil {
@@ -90,26 +41,29 @@ func main() {
 }
 
 func run() error {
-	cfg, err := parseFlags()
+	cfgPath := flag.String("config", "", "path to config.yml (empty: defaults and DNSMGR_* environment)")
+	flag.Parse()
+
+	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		return err
 	}
 
-	if err := checkNotRunning(cfg.sock); err != nil {
+	if err := checkNotRunning(cfg.Socket); err != nil {
 		return err
 	}
 
-	backupPath := filepath.Join(cfg.backupMount, backupSubdir, stateFileName)
-	for _, dir := range []string{filepath.Dir(cfg.resolvPath), filepath.Dir(cfg.statePath), filepath.Dir(backupPath)} {
+	backupPath := filepath.Join(cfg.Backup.Mount, cfg.Backup.Dir, stateFileName)
+	for _, dir := range []string{filepath.Dir(cfg.ResolvPath), filepath.Dir(cfg.StatePath), filepath.Dir(backupPath)} {
 		if err := atomicfile.CleanupStale(dir); err != nil {
 			log.Printf("warning: cleanup temp files in %s: %v", dir, err)
 		}
 	}
 
 	svc := service.New(
-		sysdns.New(cfg.resolvPath),
-		store.NewFile(cfg.statePath),
-		store.NewMountedFile(cfg.backupMount, backupPath),
+		sysdns.New(cfg.ResolvPath),
+		store.NewFile(cfg.StatePath),
+		store.NewMountedFile(cfg.Backup.Mount, backupPath),
 	)
 	if err := svc.Restore(); err != nil {
 		return fmt.Errorf("restore: %w", err)
@@ -121,20 +75,26 @@ func run() error {
 	defer cancel()
 
 	oldMask := syscall.Umask(socketUmask)
-	lis, err := net.Listen("unix", cfg.sock)
+	lis, err := net.Listen("unix", cfg.Socket)
 	syscall.Umask(oldMask)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(cfg.sock)
+	defer os.Remove(cfg.Socket)
 
 	adminSrv := grpc.NewServer()
 	dnsmgrpb.RegisterDnsManagerServer(adminSrv, server.New(svc))
 	servers := []namedServer{{"admin", adminSrv, lis}}
 
 	var wg sync.WaitGroup
-	if cfg.clustered() {
-		peerSrv, peerLis, client, err := setupCluster(cfg, svc)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		svc.RunBackupCheck(ctx, cfg.Backup.CheckInterval)
+	}()
+
+	if cfg.Cluster.Enabled {
+		peerSrv, peerLis, client, err := setupCluster(cfg.Cluster, svc)
 		if err != nil {
 			return err
 		}
@@ -144,39 +104,40 @@ func run() error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			svc.RunSync(ctx, cfg.syncInterval)
+			svc.RunSync(ctx, cfg.Cluster.SyncInterval)
 		}()
 	}
 
-	err = serveAll(ctx, servers)
+	err = serveAll(ctx, servers, cfg.ShutdownTimeout)
 	cancel()
 	wg.Wait()
 	log.Println("daemon stopped")
 	return err
 }
 
-func setupCluster(cfg config, svc *service.Service) (*grpc.Server, net.Listener, *peer.Client, error) {
+func setupCluster(cfg config.Cluster, svc *service.Service) (*grpc.Server, net.Listener, *peer.Client, error) {
 	var serverCreds, clientCreds credentials.TransportCredentials
-	if cfg.peerInsecure {
-		log.Println("WARNING: --peer-insecure: traffic between nodes is NOT encrypted or authenticated")
+	if cfg.Insecure {
+		log.Println("WARNING: cluster.insecure: traffic between nodes is NOT encrypted or authenticated")
 		serverCreds, clientCreds = insecure.NewCredentials(), insecure.NewCredentials()
 	} else {
+		files := peer.TLSFiles{Cert: cfg.TLS.Cert, Key: cfg.TLS.Key, CA: cfg.TLS.CA}
 		var err error
-		if serverCreds, err = peer.ServerCreds(cfg.peerTLS); err != nil {
+		if serverCreds, err = peer.ServerCreds(files); err != nil {
 			return nil, nil, nil, err
 		}
-		if clientCreds, err = peer.ClientCreds(cfg.peerTLS, cfg.peerName); err != nil {
+		if clientCreds, err = peer.ClientCreds(files, cfg.TLS.ServerName); err != nil {
 			return nil, nil, nil, err
 		}
 	}
 
-	client, err := peer.Dial(cfg.peerAddr, clientCreds)
+	client, err := peer.Dial(cfg.PeerAddr, clientCreds)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	svc.EnableCluster(cfg.nodeID, client)
+	svc.EnableCluster(cfg.NodeID, client)
 
-	lis, err := net.Listen("tcp", cfg.peerListen)
+	lis, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		_ = client.Close()
 		return nil, nil, nil, fmt.Errorf("listen for peer: %w", err)
@@ -192,7 +153,7 @@ type namedServer struct {
 	lis  net.Listener
 }
 
-func serveAll(ctx context.Context, servers []namedServer) error {
+func serveAll(ctx context.Context, servers []namedServer, shutdownTimeout time.Duration) error {
 	errc := make(chan error, len(servers))
 	for _, s := range servers {
 		go func(s namedServer) {
@@ -205,33 +166,34 @@ func serveAll(ctx context.Context, servers []namedServer) error {
 		}(s)
 	}
 
+	pending := len(servers)
 	var firstErr error
 	select {
 	case <-ctx.Done():
 		log.Println("graceful shutdown")
 	case firstErr = <-errc:
+		pending--
 		log.Printf("server failed, shutting down: %v", firstErr)
-		errc <- nil
 	}
 
-	var stopWG sync.WaitGroup
+	var stopped sync.WaitGroup
 	for _, s := range servers {
-		stopWG.Add(1)
+		stopped.Add(1)
 		go func(s namedServer) {
-			defer stopWG.Done()
-			stopped := make(chan struct{})
-			go func() { s.srv.GracefulStop(); close(stopped) }()
+			defer stopped.Done()
+			done := make(chan struct{})
+			go func() { s.srv.GracefulStop(); close(done) }()
 			select {
-			case <-stopped:
+			case <-done:
 			case <-time.After(shutdownTimeout):
 				log.Printf("%s: graceful stop timed out, forcing", s.name)
 				s.srv.Stop()
 			}
 		}(s)
 	}
-	stopWG.Wait()
+	stopped.Wait()
 
-	for range servers {
+	for ; pending > 0; pending-- {
 		if err := <-errc; err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -254,5 +216,5 @@ func checkNotRunning(path string) error {
 		c.Close()
 		return errors.New("daemon is already running")
 	}
-	return os.Remove(path) // мёртвый остаток от прошлого запуска
+	return os.Remove(path)
 }

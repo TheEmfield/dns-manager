@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+//go:generate mockery --name=Service --output=mocks --outpkg=mocks --exported
 type Service interface {
 	List(ctx context.Context) ([]string, error)
 	Add(ctx context.Context, addr string) error
@@ -19,38 +20,33 @@ type Service interface {
 
 type Server struct {
 	dnsmgrpb.UnimplementedDnsManagerServer
-	service Service
+	svc Service
 }
 
-func New(service Service) *Server {
-	return &Server{service: service}
+func New(svc Service) *Server {
+	return &Server{svc: svc}
 }
 
 func (s *Server) AddServer(ctx context.Context, req *dnsmgrpb.AddServerRequest) (*dnsmgrpb.AddServerResponse, error) {
-	err := s.service.Add(ctx, req.GetAddress())
-	if err != nil {
+	if err := s.svc.Add(ctx, req.GetAddress()); err != nil {
 		return nil, toGRPCError(err)
 	}
-
 	return &dnsmgrpb.AddServerResponse{}, nil
 }
 
 func (s *Server) DeleteServer(ctx context.Context, req *dnsmgrpb.DeleteServerRequest) (*dnsmgrpb.DeleteServerResponse, error) {
-	err := s.service.Delete(ctx, req.GetAddress())
-	if err != nil {
+	if err := s.svc.Delete(ctx, req.GetAddress()); err != nil {
 		return nil, toGRPCError(err)
 	}
-
 	return &dnsmgrpb.DeleteServerResponse{}, nil
 }
 
-func (s *Server) ListServers(ctx context.Context, req *dnsmgrpb.ListServersRequest) (*dnsmgrpb.ListServersResponse, error) {
-	srvs, err := s.service.List(ctx)
+func (s *Server) ListServers(ctx context.Context, _ *dnsmgrpb.ListServersRequest) (*dnsmgrpb.ListServersResponse, error) {
+	servers, err := s.svc.List(ctx)
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
-
-	return &dnsmgrpb.ListServersResponse{Servers: srvs}, nil
+	return &dnsmgrpb.ListServersResponse{Servers: servers}, nil
 }
 
 func toGRPCError(err error) error {
@@ -65,6 +61,9 @@ func toGRPCError(err error) error {
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, domain.ErrConflict):
 		return status.Error(codes.Aborted, "cluster state changed concurrently, retry the command")
+	case errors.Is(err, domain.ErrLocalPending):
+		log.Printf("cluster warning: %v", err)
+		return status.Error(codes.Internal, "the peer node accepted the change, but this node failed to apply it; it will retry on the next cluster sync")
 	case errors.Is(err, domain.ErrPeerNotSynced):
 		log.Printf("cluster warning: %v", err)
 		return status.Error(codes.Internal, "dns servers applied on this node, but the peer node is unreachable; it will sync when it returns")

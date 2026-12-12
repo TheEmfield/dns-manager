@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+//go:generate mockery --name=Replica --output=mocks --outpkg=mocks --exported
 type Replica interface {
 	PeerState() (domain.State, error)
 	ApplyReplica(ctx context.Context, st domain.State) error

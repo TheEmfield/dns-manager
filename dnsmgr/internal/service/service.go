@@ -30,11 +30,13 @@ type Peer interface {
 }
 
 type Service struct {
-	mu      sync.Mutex
-	sys     SystemDNS
-	store   Store
-	backup  Store
-	version uint64
+	mu         sync.Mutex
+	sys        SystemDNS
+	store      Store
+	backup     Store
+	version    uint64
+	last       domain.State
+	backupDown bool
 
 	nodeID  string
 	peer    Peer
@@ -101,17 +103,18 @@ func (s *Service) Delete(ctx context.Context, addr string) error {
 func (s *Service) change(ctx context.Context, servers []string) error {
 	st := domain.State{Version: s.version + 1, Servers: slices.Clone(servers), Origin: s.nodeID}
 
-	peerDown := false
+	peerDown, peerAccepted := false, false
 	if s.peer != nil {
 		err := s.peer.Replicate(ctx, st)
 		switch {
 		case err == nil:
+			peerAccepted = true
 		case errors.Is(err, domain.ErrPeerUnavailable):
 			log.Printf("warning: peer unavailable, applying locally only: %v", err)
 			peerDown = true
 		default:
 			if errors.Is(err, domain.ErrConflict) {
-				s.requestSync()
+				s.requestSync() // скорее всего мы отстали: догоняем
 			}
 			return fmt.Errorf("replicate to peer: %w", err)
 		}
@@ -119,7 +122,11 @@ func (s *Service) change(ctx context.Context, servers []string) error {
 
 	if err := s.sys.Write(servers); err != nil {
 		s.requestSync()
-		return fmt.Errorf("write system dns: %w", err)
+		err = fmt.Errorf("write system dns: %w", err)
+		if peerAccepted {
+			return fmt.Errorf("%w: %w", domain.ErrLocalPending, err)
+		}
+		return err
 	}
 
 	err := s.persist(st)
@@ -131,6 +138,7 @@ func (s *Service) change(ctx context.Context, servers []string) error {
 
 func (s *Service) persist(st domain.State) error {
 	s.version = st.Version
+	s.last = st
 
 	var errs []error
 	if err := s.store.Save(st); err != nil {
@@ -169,7 +177,7 @@ func (s *Service) Sync(ctx context.Context) error {
 	if s.peer == nil {
 		return nil
 	}
-	remote, err := s.peer.State(ctx) // сеть: до взятия мьютекса
+	remote, err := s.peer.State(ctx)
 	if err != nil {
 		return err
 	}
@@ -203,6 +211,9 @@ func (s *Service) RunSync(ctx context.Context, interval time.Duration) {
 		sctx, cancel := context.WithTimeout(ctx, syncTimeout)
 		err := s.Sync(sctx)
 		cancel()
+		if ctx.Err() != nil {
+			return
+		}
 
 		switch {
 		case err == nil:
@@ -259,6 +270,7 @@ func (s *Service) Restore() error {
 
 func (s *Service) startWithState(st domain.State) error {
 	s.version = st.Version
+	s.last = st
 
 	b, err := s.backup.Load()
 	switch {
@@ -284,6 +296,7 @@ func (s *Service) startWithoutState() error {
 		return s.restoreFrom(b)
 	case errors.Is(err, domain.ErrNoState):
 		first := domain.State{Servers: []string{}}
+		s.last = first
 		if err := s.store.Save(first); err != nil {
 			return fmt.Errorf("init state: %w", err)
 		}
@@ -303,7 +316,9 @@ func (s *Service) restoreFrom(b domain.State) error {
 		if err != nil {
 			return fmt.Errorf("state contains invalid address %q: %w", a, err)
 		}
-		servers = append(servers, n)
+		if !slices.Contains(servers, n) {
+			servers = append(servers, n)
+		}
 	}
 	b.Servers = servers
 
@@ -316,6 +331,7 @@ func (s *Service) restoreFrom(b domain.State) error {
 		return fmt.Errorf("save state: %w", err)
 	}
 	s.version = b.Version
+	s.last = b
 	log.Printf("applied %d servers (version %d)", len(servers), b.Version)
 	return nil
 }
@@ -328,4 +344,46 @@ func (s *Service) adopt(st domain.State) error {
 		return fmt.Errorf("%w: save backup: %w", domain.ErrBackupFailed, err)
 	}
 	return nil
+}
+
+func (s *Service) RunBackupCheck(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.reconcile()
+		}
+	}
+}
+
+func (s *Service) reconcile() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensureSaved(s.store); err != nil {
+		log.Printf("warning: cannot update state: %v", err)
+	}
+
+	err := s.ensureSaved(s.backup)
+	switch {
+	case err != nil && !s.backupDown:
+		log.Printf("warning: backup is not up to date: %v", err)
+	case err == nil && s.backupDown:
+		log.Printf("backup is up to date again (version %d)", s.last.Version)
+	}
+	s.backupDown = err != nil
+}
+
+func (s *Service) ensureSaved(st Store) error {
+	cur, err := st.Load()
+	switch {
+	case err == nil && cur.Version >= s.last.Version:
+		return nil
+	case err != nil && !errors.Is(err, domain.ErrNoState):
+		return err
+	}
+	return st.Save(s.last)
 }
